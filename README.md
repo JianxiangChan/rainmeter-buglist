@@ -8,9 +8,10 @@
 - 按状态着色，按优先级排序（NeedInfo → Assigned → RootCaused → NEW）
 - 标题过长会截断，鼠标悬停显示完整标题
 - 相比上次查询有变化（新增、状态/标题变化、有新评论）的 bug 会持续闪烁（状态色 ↔ 灰色），点击后停止
-- 查询失败时底部用红字提示（正常时不显示，不占空间）
+- 查询失败时底部用红字提示（正常时不显示，不占空间）；系统代理不可用时自动改用直连重试
 - 刷新/启动时先显示上次成功结果的缓存，不会白屏等待
 - 面板高度随实际行数变化
+- 版式与 `worklog_todo` OSD 统一：500px 宽、Microsoft YaHei、加粗标题、25px 行距、深色半透明圆角背景（`20,20,20,180`），按状态用红/橙/绿/玫红区分
 - 账号与 API Key 全部在本地 `config.json`，不进入仓库
 
 ## 目录结构
@@ -63,6 +64,10 @@
    ```
 
 4. 在 Rainmeter 中加载 `buglist\bug_list.ini`。
+
+### 假数据预览
+
+`buglist_preview.py` 会输出几条假的 bug（覆盖 NeedInfo / Assigned / RootCaused / NEW），不访问 Bugzilla，也不读写真实的 `cache.txt`、`state.json`、`ack.txt`。默认 `bug_list.ini` 的 `[Variables]` 指向真实数据源；要再次预览时，把 `PythonScript` / `CacheFile` / `AckFile` 临时改为 `buglist_preview.py`、`preview_cache.txt`、`preview_ack.txt` 即可，看完改回 `bugzilla_rainmeter.py`、`cache.txt`、`ack.txt`。
 
 ## 显示规则
 

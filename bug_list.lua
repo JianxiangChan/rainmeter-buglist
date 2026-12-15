@@ -1,3 +1,8 @@
+-- Styling and interaction for the Bugzilla OSD.
+-- Keep this file ASCII-only: Rainmeter Lua receives data as ANSI, so non-ASCII
+-- literals stored as UTF-8 would render as mojibake. Display text (including
+-- Chinese header/error text) is supplied by the Python data source.
+
 local lastRaw = nil
 local maxRows = 8
 local changedRows = {}
@@ -6,83 +11,62 @@ local rowUrls = {}
 local hasBlink = false
 local flashOn = false
 
-function Update()
-    -- 有未确认的变化就持续闪烁：每 0.5 秒切换一次灰色背景
-    if hasBlink then
-        flashOn = not flashOn
-        applyFlash()
-        SKIN:Bang('!Redraw')
+local function numVar(name, fallback)
+    local value = tonumber(SKIN:GetVariable(name))
+    if value == nil then
+        return fallback
     end
+    return value
+end
 
+function readCache()
+    local path = SKIN:GetVariable("CacheFile")
+    if path == nil or path == "" then
+        return nil
+    end
+    local ok, handle = pcall(io.open, path, "r")
+    if not ok or handle == nil then
+        return nil
+    end
+    local okRead, content = pcall(handle.read, handle, "*a")
+    handle:close()
+    if not okRead then
+        return nil
+    end
+    return content
+end
+
+local function normalize(raw)
+    if raw == nil then
+        return ""
+    end
+    raw = string.gsub(raw, "^\239\187\191", "")
+    raw = string.gsub(raw, "\r\n", "\n")
+    raw = string.gsub(raw, "\r", "\n")
+    raw = string.gsub(raw, "^%s+", "")
+    raw = string.gsub(raw, "%s+$", "")
+    return raw
+end
+
+local function getRaw()
     local raw = SKIN:GetMeasure("MeasureBugList"):GetStringValue()
-
-    -- Python 还没跑完（或启动/刷新后）时输出为空：先显示上次成功结果的缓存
     if raw == nil or raw == "" then
         raw = readCache()
-        if raw == nil or raw == "" then
-            return
-        end
     end
+    return normalize(raw)
+end
 
-    -- 内容没变就不重画
-    if raw == lastRaw then
-        return
-    end
-    lastRaw = raw
-
-    maxRows = tonumber(SKIN:GetVariable("MaxBug")) or 8
-    local index = 1
-    local stamp, errs = nil, ""
-    local wFailed = ""
-    changedRows = {}
-    baseColors = {}
-    rowUrls = {}
-
-    for line in string.gmatch(raw, "([^\r\n]+)") do
-        if string.sub(line, 1, 8) == "@status|" then
-            local s, e, fa = string.match(
-                line, "^@status|([^|]*)|([^|]*)|(.*)$")
-            if s then
-                stamp, errs = s, e or ""
-                wFailed = fa or ""
-            end
-        elseif index <= maxRows then
-            renderRow(index, line)
-            index = index + 1
-        end
-    end
-
-    local rows = index - 1
-
-    for i = index, maxRows do
-        SKIN:Bang('!SetOption', 'MeterBug' .. i, 'Y', 0)  -- 避免隐藏 meter 撑大窗口
-        SKIN:Bang('!HideMeter', 'MeterBug' .. i)
-    end
-
-    renderStatus(rows, stamp, errs, wFailed)
-
-    -- 本次结果里是否有变化行
-    hasBlink = false
-    for i = 1, rows do
-        if changedRows[i] then
-            hasBlink = true
-            break
-        end
-    end
-    flashOn = hasBlink
-    applyFlash()
-
-    SKIN:Bang('!Redraw')
+local function rowsTop()
+    return numVar("HeaderY", 11) + numVar("HeaderHeight", 25) + 4
 end
 
 function renderRow(index, line)
-    -- Python 输出格式：<url>|<显示文本>；没有 | 时整行当文本显示
+    -- Python output format: <url>|<display text>; a leading "!" marks a changed row.
     local url, text = string.match(line, "^([^|]+)|(.*)$")
     if text == nil then
         url, text = nil, line
     end
 
-    -- Python 在“相比上次有变化”的行前加了 "!"，这里去掉并记录下来用于闪烁
     local changed = false
     if string.sub(text, 1, 1) == "!" then
         changed = true
@@ -92,43 +76,46 @@ function renderRow(index, line)
     rowUrls[index] = url
 
     local meter = "MeterBug" .. index
-    SKIN:Bang('!SetOption', meter, 'Y', (index - 1) * 20)
-    SKIN:Bang('!SetOption', meter, 'Text', text)
-    SKIN:Bang('!SetOption', meter, 'ToolTipText', text)  -- 悬停显示完整标题
+    local width = numVar("Width", 500)
+    local padding = numVar("Padding", 14)
     local color = getColor(text)
     baseColors[index] = color
-    SKIN:Bang('!SetOption', meter, 'FontColor', color)
 
-    -- 点击：打开 bug 页面，并停止这一行的闪烁（写入 ack 让 Python 也不再标记）
+    SKIN:Bang("!SetOption", meter, "X", tostring(padding))
+    SKIN:Bang("!SetOption", meter, "W", tostring(width - 2 * padding))
+    SKIN:Bang("!SetOption", meter, "Y", tostring(rowsTop() + (index - 1) * numVar("RowHeight", 25)))
+    SKIN:Bang("!SetOption", meter, "FontColor", color)
+    SKIN:Bang("!SetOption", meter, "FontWeight", "400")
+    SKIN:Bang("!SetOption", meter, "Text", "- " .. text)
+    SKIN:Bang("!SetOption", meter, "ToolTipText", text)
+
     local action = '[!CommandMeasure MeasureLua "StopBlink(' .. index .. ')"]'
-    if url then
+    if url and url ~= "" then
         action = '["' .. url .. '"]' .. action
     end
-    SKIN:Bang('!SetOption', meter, 'LeftMouseUpAction', action)
-    SKIN:Bang('!ShowMeter', meter)
+    SKIN:Bang("!SetOption", meter, "LeftMouseUpAction", action)
+    SKIN:Bang("!UpdateMeter", meter)
+    SKIN:Bang("!ShowMeter", meter)
 end
 
 function applyFlash()
     local gray = SKIN:GetVariable("ColorFlash")
     for i = 1, maxRows do
         if changedRows[i] then
-            SKIN:Bang('!SetOption', 'MeterBug' .. i, 'FontColor',
+            SKIN:Bang("!SetOption", "MeterBug" .. i, "FontColor",
                 flashOn and gray or baseColors[i])
         end
     end
 end
 
 function StopBlink(index)
-    -- 记录用户已经看过这一行，避免下一轮查询又闪
     if rowUrls[index] then
         ackUrl(rowUrls[index])
     end
-
     changedRows[index] = nil
     if baseColors[index] ~= nil then
-        SKIN:Bang('!SetOption', 'MeterBug' .. index, 'FontColor', baseColors[index])
+        SKIN:Bang("!SetOption", "MeterBug" .. index, "FontColor", baseColors[index])
     end
-
     hasBlink = false
     for i = 1, maxRows do
         if changedRows[i] then
@@ -139,7 +126,7 @@ function StopBlink(index)
     if not hasBlink then
         flashOn = false
     end
-    SKIN:Bang('!Redraw')
+    SKIN:Bang("!Redraw")
 end
 
 function ackUrl(url)
@@ -147,63 +134,126 @@ function ackUrl(url)
     if path == nil or path == "" then
         return
     end
-    local f = io.open(path, "a")
-    if f then
-        f:write(url .. "\n")
-        f:close()
+    local handle = io.open(path, "a")
+    if handle then
+        handle:write(url .. "\n")
+        handle:close()
     end
 end
 
-function renderStatus(rows, stamp, errs, wFailed)
-    -- 平时不显示状态行；只有数据源查询失败时才用红字提示
-    local show = (errs ~= "")
-    local meter = "MeterStatus"
+local function renderHeader(title, rows)
+    local width = numVar("Width", 500)
+    local padding = numVar("Padding", 14)
+    local text = title
+    if text == nil or text == "" then
+        text = "Bugzilla / " .. tostring(rows) .. " active"
+    end
+    SKIN:Bang("!SetOption", "MeterHeader", "X", tostring(padding))
+    SKIN:Bang("!SetOption", "MeterHeader", "W", tostring(width - 2 * padding))
+    SKIN:Bang("!SetOption", "MeterHeader", "Y", tostring(numVar("HeaderY", 11)))
+    SKIN:Bang("!SetOption", "MeterHeader", "Text", text)
+    SKIN:Bang("!UpdateMeter", "MeterHeader")
+end
 
+local function renderStatus(stamp, errs, wFailed, rows)
+    local meter = "MeterStatus"
+    local width = numVar("Width", 500)
+    local padding = numVar("Padding", 14)
+    local show = (errs ~= nil and errs ~= "")
+    local statusY = rowsTop() + rows * numVar("RowHeight", 25)
     if show then
-        local label = wFailed .. " " .. errs
-        if stamp then
+        local label = tostring(wFailed or "") .. " " .. errs
+        if stamp and stamp ~= "" then
             label = stamp .. " | " .. label
         end
-        SKIN:Bang('!SetOption', meter, 'Text', label)
-        SKIN:Bang('!SetOption', meter, 'FontColor', SKIN:GetVariable("ColorNeed"))
-        SKIN:Bang('!SetOption', meter, 'Y', rows * 20 + 4)
-        SKIN:Bang('!ShowMeter', meter)
-        SKIN:Bang('!UpdateMeter', meter)
-    else
-        SKIN:Bang('!SetOption', meter, 'Y', 0)
-        SKIN:Bang('!HideMeter', meter)
+        SKIN:Bang("!SetOption", meter, "X", tostring(padding))
+        SKIN:Bang("!SetOption", meter, "W", tostring(width - 2 * padding))
+        SKIN:Bang("!SetOption", meter, "Y", tostring(statusY))
+        SKIN:Bang("!SetOption", meter, "Text", label)
+        SKIN:Bang("!SetOption", meter, "FontColor", SKIN:GetVariable("ColorError"))
+        SKIN:Bang("!UpdateMeter", meter)
+        SKIN:Bang("!ShowMeter", meter)
+        return statusY + numVar("ErrorHeight", 22)
     end
-
-    SKIN:Bang('!SetOption', 'Background', 'Shape',
-        'Rectangle 0,0,400,' .. (rows * 20 + (show and 24 or 4)) ..
-        ',8 | Fill Color 20,20,20,180 | StrokeWidth 0')
-    SKIN:Bang('!UpdateMeter', 'Background')
+    SKIN:Bang("!SetOption", meter, "Y", "0")
+    SKIN:Bang("!HideMeter", meter)
+    return statusY
 end
 
-function readCache()
-    -- Python 以本机 ANSI 编码（mbcs）写缓存，Lua 原样读入由 Rainmeter 解码
-    local path = SKIN:GetVariable("CacheFile")
-    if path == nil or path == "" then
-        return nil
+local function drawBackground(bottomY)
+    local width = numVar("Width", 500)
+    local height = math.max(bottomY + numVar("BottomPadding", 12), 56)
+    SKIN:Bang("!SetOption", "Background", "Shape",
+        string.format("Rectangle 0,0,%d,%d,10 | Fill Color %s | StrokeWidth 0",
+            width, height, SKIN:GetVariable("ColorBg")))
+    SKIN:Bang("!UpdateMeter", "Background")
+end
+
+function Update()
+    if hasBlink then
+        flashOn = not flashOn
+        applyFlash()
+        SKIN:Bang("!Redraw")
     end
-    local ok, f = pcall(io.open, path, "r")
-    if not ok or f == nil then
-        return nil
+
+    local raw = getRaw()
+    if raw == "" then
+        return
     end
-    local okRead, content = pcall(f.read, f, "*a")
-    f:close()
-    if not okRead then
-        return nil
+    if raw == lastRaw then
+        return
     end
-    return content
+    lastRaw = raw
+
+    maxRows = numVar("MaxBug", 8)
+    local index = 1
+    local stamp, errs, wFailed, title = nil, "", "", nil
+    changedRows = {}
+    baseColors = {}
+    rowUrls = {}
+
+    for line in string.gmatch(raw, "([^\n]+)") do
+        if string.sub(line, 1, 8) == "@status|" then
+            local s, e, fa = string.match(line, "^@status|([^|]*)|([^|]*)|(.*)$")
+            if s then
+                stamp, errs, wFailed = s, e or "", fa or ""
+            end
+        elseif string.sub(line, 1, 7) == "@title|" then
+            title = string.match(line, "^@title|(.*)$")
+        elseif index <= maxRows then
+            renderRow(index, line)
+            index = index + 1
+        end
+    end
+
+    local rows = index - 1
+    for i = rows + 1, maxRows do
+        SKIN:Bang("!SetOption", "MeterBug" .. i, "Y", "0")
+        SKIN:Bang("!HideMeter", "MeterBug" .. i)
+    end
+
+    renderHeader(title, rows)
+    local bottomY = renderStatus(stamp, errs, wFailed, rows)
+    drawBackground(bottomY)
+
+    hasBlink = false
+    for i = 1, rows do
+        if changedRows[i] then
+            hasBlink = true
+            break
+        end
+    end
+    flashOn = hasBlink
+    applyFlash()
+    SKIN:Bang("!Redraw")
 end
 
 function getColor(line)
     if string.find(line, "%(Assigned%)") then
         return SKIN:GetVariable("ColorAssign")
-    elseif string.find(line, "%(Need_?Info%)") then          -- NeedInfo / Need_Info
+    elseif string.find(line, "%(Need_?Info%)") then
         return SKIN:GetVariable("ColorNeed")
-    elseif string.find(line, "%(Root%-?Caused%)") then        -- RootCaused / Root-Caused
+    elseif string.find(line, "%(Root%-?Caused%)") then
         return SKIN:GetVariable("ColorRoot")
     elseif string.find(line, "%(NEW%)") or string.find(line, "%(New%)")
             or string.find(line, "%(ReOpen%)") or string.find(line, "%(UNCONFIRMED%)") then

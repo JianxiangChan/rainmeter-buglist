@@ -5,6 +5,7 @@ import os
 import re
 import socket
 import time
+from urllib.parse import urlparse
 import bugzilla
 
 # 输出 UTF-8，配合 Rainmeter RunCommand 的 OutputType=UTF8 使用
@@ -69,6 +70,33 @@ def load_sources():
 
 
 def fetch(src):
+    """先按系统代理访问；代理不可用时自动改用直连重试。"""
+    try:
+        return _fetch_once(src)
+    except Exception as e:
+        if "proxy" not in str(e).lower():
+            raise
+        host = urlparse(src.get("url", "")).hostname or ""
+        if not host:
+            raise
+        print("[%s] 代理连接失败，改用直连重试：%s"
+              % (src.get("name", "?"), e), file=sys.stderr)
+        old = os.environ.get("NO_PROXY", "")
+        merged = ",".join(p for p in (old, host) if p)
+        os.environ["NO_PROXY"] = merged
+        os.environ["no_proxy"] = merged
+        try:
+            return _fetch_once(src)
+        finally:
+            if old:
+                os.environ["NO_PROXY"] = old
+                os.environ["no_proxy"] = old
+            else:
+                os.environ.pop("NO_PROXY", None)
+                os.environ.pop("no_proxy", None)
+
+
+def _fetch_once(src):
     bz = bugzilla.Bugzilla(url=src["url"], api_key=src["api_key"])
     # 取该服务器自己的合法状态名，用上面同一条规则筛出“活跃状态”再查，
     # 避免不带状态过滤的全量查询（本地服务器上要 90s 以上）。
@@ -161,11 +189,11 @@ def write_acks(urls):
 
 
 def read_cache_lines():
-    """返回上次成功结果的 bug 行（不含 @status 行）。"""
+    """返回上次成功结果的 bug 行（不含 @status / @title 行）。"""
     try:
         with open(CACHE_PATH, encoding="mbcs", errors="replace") as f:
             return [l for l in f.read().splitlines()
-                    if l and not l.startswith("@status|")]
+                    if l and not l.startswith("@")]
     except Exception:
         return []
 
@@ -240,18 +268,27 @@ def main():
         time.strftime("%m-%d %H:%M"), ",".join(failed))
 
     # 有变化的行在文本前加 "!"，Lua 据此让该行持续闪烁，直到被点击
-    live_lines = [status_line] + [
+    row_lines = [
         "%s|%s%s" % (url, "!" if changed else "", text)
         for _, url, text, changed in entries
     ]
+    bug_count = len(row_lines)
 
     if ok_count == 0:
         # 全部数据源都失败：保留上次成功的结果，只更新状态行
         cached = read_cache_lines()
         if cached:
-            live_lines = [status_line] + cached
+            row_lines = cached
+            bug_count = len(cached)
+        else:
+            bug_count = 0
     elif not entries:
-        live_lines.append("没有找到分配给你的 Bug。")
+        row_lines.append("没有找到分配给你的 Bug。")
+        bug_count = 0
+
+    # 标题整行由 Python 提供 UTF-8 文本，Lua 只负责渲染，避免 Lua 源码中文编码问题。
+    title_line = "@title|Bugzilla · 待办 %d" % bug_count
+    live_lines = [status_line, title_line] + row_lines
 
     print("\n".join(live_lines))
 

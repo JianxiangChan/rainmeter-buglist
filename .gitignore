@@ -10,6 +10,10 @@ state.json
 # 点击确认（停止闪烁）
 ack.txt
 
+# 假数据预览脚本的运行缓存
+preview_cache.txt
+preview_ack.txt
+
 # 安装包构建产物
 installer/build/
 installer/staging/
